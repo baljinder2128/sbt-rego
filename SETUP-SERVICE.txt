@@ -1,0 +1,52 @@
+SB TRUCKIN REGO WATCH - ADDING THE SERVICE TAB (about 5 minutes) + DAILY SERVICE EMAILS (about 15 minutes, free)
+
+PART 1 - PUT THE SERVICE TAB INTO YOUR APP
+ 1. Unzip SBT-service-update.zip on your computer.
+ 2. Go to https://github.com/baljinder2128/sbt-rego and sign in.
+ 3. Click "Add file" > "Upload files".
+ 4. Drag in EVERYTHING from the unzipped folder, including the ".github" and "reminders" folders:
+       index.html  service.js  service.css  sw.js  jspdf.umd.min.js  jspdf.plugin.autotable.min.js
+       reminders (folder)   .github (folder)   SETUP-SERVICE.txt
+    (Windows hides folders starting with a dot. If you can't see ".github", in File Explorer
+     click View > Show > Hidden items.)
+ 5. Click "Commit changes". Wait about 1 minute for GitHub Pages to update.
+ 6. Close the SB Truckin Rego Watch app on Windows and open it again (or press Ctrl+R twice).
+    On iPhone, close the app from the app switcher and reopen it.
+    You'll see REGO | SERVICE next to the date. Tap SERVICE.
+
+ Nothing else changes: same login, same 12 vehicles, rego and insurance work exactly as before.
+ Service plans, service history and odometer readings are saved on each vehicle in Firebase.
+
+PART 2 - SWITCH ON THE DAILY SERVICE EMAIL (free)
+ The check runs on GitHub every morning about 7am and emails sbtruckin@outlook.com when a
+ service item becomes due soon (14 days / 2,000 km) or goes overdue (repeats weekly until you log it).
+ It needs two things saved as private GitHub "secrets": a Firebase key, and an email account to send from.
+
+ A. Firebase key
+  1. https://console.firebase.google.com > your project "sbt-rego-s" > gear icon > Project settings
+     > "Service accounts" tab > "Generate new private key" > Generate key. A .json file downloads.
+  2. Open it in Notepad, select all, copy.
+  3. GitHub repo sbt-rego > Settings > Secrets and variables > Actions > New repository secret
+     Name: FIREBASE_SERVICE_ACCOUNT    Secret: paste the whole file    > Add secret
+  4. Delete the downloaded .json file afterwards. Keep it private - it opens your database.
+
+ B. Email sender (Brevo - free, 300 emails a day)
+  1. Sign up at https://www.brevo.com (free plan).
+  2. Senders, domains & dedicated IPs > Senders > Add a sender: sbtruckin@outlook.com.
+     Brevo emails you a code - enter it to verify.
+  3. SMTP & API > SMTP tab > "Generate a new SMTP key". Note the "Login" shown on that page and the key.
+  4. Add these repository secrets in GitHub (same place as A3):
+       SMTP_HOST   smtp-relay.brevo.com
+       SMTP_PORT   587
+       SMTP_USER   the Login from the Brevo SMTP page
+       SMTP_PASS   the SMTP key
+       MAIL_FROM   SB Truckin Service Watch <sbtruckin@outlook.com>
+  (Any other SMTP account works too, e.g. a Gmail address with an App Password:
+   SMTP_HOST smtp.gmail.com, SMTP_PORT 465, SMTP_USER the Gmail address, SMTP_PASS the app password.)
+
+ C. Test it
+  1. GitHub repo > Actions tab. If asked, click "I understand my workflows, go ahead and enable them".
+  2. Click "Service due reminders" > "Run workflow" > tick "Email every due/overdue item now" > Run.
+  3. After about a minute it shows a green tick and the email arrives. If it went to Junk,
+     mark it "Not junk" once.
+  From then on it runs by itself every morning.

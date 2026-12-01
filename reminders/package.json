@@ -1,0 +1,9 @@
+{
+  "name": "sbt-service-reminders",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "firebase-admin": "13.10.0",
+    "nodemailer": "7.0.13"
+  }
+}
