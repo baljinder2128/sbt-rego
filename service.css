@@ -67,3 +67,15 @@
   .tpl .sub{grid-column:1/-1}
   .htab .hide-s{display:none}
 }
+
+/* invoice reader */
+.scan{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:12px;border:2px dashed var(--line);border-radius:10px;background:var(--surface-2)}
+.scan.over{border-color:var(--red);background:var(--accent-soft)}
+.scan .msg{flex:1;min-width:180px}
+.msg.ok{color:var(--ok)}
+.auto{outline:2px solid var(--warn);outline-offset:1px;background:var(--warn-bg)!important}
+.raw{grid-column:1/-1;font-size:13px}
+.raw summary{cursor:pointer;color:var(--muted)}
+.raw pre{white-space:pre-wrap;max-height:220px;overflow:auto;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px}
+.htab td.hide-s{white-space:pre-line}
+textarea{white-space:pre-wrap}

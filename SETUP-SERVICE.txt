@@ -17,6 +17,15 @@ PART 1 - PUT THE SERVICE TAB INTO YOUR APP
  Nothing else changes: same login, same 12 vehicles, rego and insurance work exactly as before.
  Service plans, service history and odometer readings are saved on each vehicle in Firebase.
 
+READING INVOICES (new)
+ In the Service tab tap "Read invoice" (or "Read invoice or job card" inside Log a service) and pick the
+ workshop's PDF or take a photo. The app fills in the vehicle (from the plate or VIN), date, work done with
+ each line's price, total, invoice number, and the mechanic's name, ABN, phone and email, and ticks the
+ matching service items. Highlighted fields were filled for you - check them, add anything missing
+ (usually the odometer), then Save. Next time you type the same workshop name, its ABN/phone/email fill in.
+ PDFs from invoicing apps read instantly. Photos and scanned PDFs take a little longer; the first one
+ downloads the free text reader (about 10 MB). The PDF itself isn't stored - only the details.
+
 PART 2 - SWITCH ON THE DAILY SERVICE EMAIL (free)
  The check runs on GitHub every morning about 7am and emails sbtruckin@outlook.com when a
  service item becomes due soon (14 days / 2,000 km) or goes overdue (repeats weekly until you log it).

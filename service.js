@@ -70,7 +70,7 @@
     </section>
     <div class="grid">
       <section class="panel" aria-labelledby="svH">
-        <div class="ph"><h2 id="svH">Service board</h2><button class="btn sm primary" type="button" id="sLogAny">+ Log a service</button></div>
+        <div class="ph"><h2 id="svH">Service board</h2><button class="btn sm" type="button" id="sScan">Read invoice</button><button class="btn sm primary" type="button" id="sLogAny">+ Log a service</button></div>
         <div class="tools">
           <div class="seg" id="sFilter" role="group" aria-label="Filter">
             <button type="button" data-f="all" aria-pressed="true">All</button>
@@ -202,6 +202,7 @@
   const vSort = (a, b) => (fleetNo(a) || "ZZZ" + a.plate).localeCompare(fleetNo(b) || "ZZZ" + b.plate, undefined, { numeric: true });
   const vById = id => vehicles.find(v => v.id === id);
   const plansOf = vid => plans.filter(p => p.vehicleId === vid);
+  const shopLines = r => [r.workshop, r.shopAbn ? "ABN " + r.shopAbn : "", r.shopPhone, r.shopEmail].filter(Boolean).join("\n");
   const recsOf = vid => records.filter(r => r.vehicleId === vid).sort((a, b) => (b.date || "").localeCompare(a.date || "") || (b.createdAt || "").localeCompare(a.createdAt || ""));
 
   // ---------- render ----------
@@ -355,6 +356,169 @@
     return s;
   }
 
+  // ---------- read an invoice / job card (PDF or photo) — runs on this device, free ----------
+  const PDFJS = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/";
+  const TESS = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
+  const scriptP = {};
+  const loadScript = src => scriptP[src] || (scriptP[src] = new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => { delete scriptP[src]; rej(new Error("Couldn't load the reader. Check your internet connection.")); }; document.head.append(s); }));
+  // Merge text pieces that sit on top of each other (fake-bold PDFs print each word twice, slightly shifted).
+  function mergeStr(a, b) {
+    if (a.includes(b)) return a; if (b.includes(a)) return b;
+    for (let k = Math.min(a.length, b.length); k > 0; k--) if (a.endsWith(b.slice(0, k))) return a + b.slice(k);
+    return a + b;
+  }
+  function itemsToLines(items) {
+    const its = items.filter(i => i.str && i.str.trim()).map(i => ({ s: i.str, x: i.transform[4], y: i.transform[5], w: i.width || 0 }));
+    its.sort((a, b) => b.y - a.y || a.x - b.x);
+    const rows = [];
+    for (const it of its) { const r = rows.find(r => Math.abs(r.y - it.y) <= 2); if (r) r.items.push(it); else rows.push({ y: it.y, items: [it] }); }
+    rows.sort((a, b) => b.y - a.y);
+    return rows.map(r => {
+      const xs = r.items.sort((a, b) => a.x - b.x), parts = [];
+      for (const it of xs) {
+        const last = parts[parts.length - 1];
+        if (last && it.x < last.end - 1) { last.s = mergeStr(last.s, it.s); last.end = Math.max(last.end, it.x + it.w); }
+        else parts.push({ s: it.s, x: it.x, end: it.x + it.w, gap: last ? it.x - last.end : 0 });
+      }
+      return parts.map((p, i) => (i ? (p.gap > 8 ? "   " : " ") : "") + p.s.trim()).join("").replace(/[ \t]+$/, "");
+    }).filter(Boolean);
+  }
+  async function ocr(img, say) {
+    say("Reading the text (first time downloads the reader, about 10 MB)…");
+    await loadScript(TESS);
+    const r = await window.Tesseract.recognize(img, "eng", { logger: m => { if (m.status === "recognizing text") say("Reading the text… " + Math.round(m.progress * 100) + "%"); } });
+    return r.data.text.split("\n").map(s => s.trim()).filter(Boolean);
+  }
+  async function readFile(file, say) {
+    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name);
+    if (!isPdf) return { lines: await ocr(file, say), title: "" };
+    say("Opening PDF…");
+    await loadScript(PDFJS + "pdf.min.js");
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + "pdf.worker.min.js";
+    const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise;
+    let title = ""; try { title = ((await pdf.getMetadata()).info || {}).Title || ""; } catch (e) {}
+    const n = Math.min(pdf.numPages, 5); let lines = [];
+    for (let i = 1; i <= n; i++) { const pg = await pdf.getPage(i); lines = lines.concat(itemsToLines((await pg.getTextContent()).items)); }
+    if (lines.join("").replace(/\s/g, "").length > 40) return { lines, title };
+    // scanned PDF: turn each page into a picture and read it
+    lines = [];
+    for (let i = 1; i <= n; i++) {
+      const pg = await pdf.getPage(i), vp = pg.getViewport({ scale: 2 }), c = document.createElement("canvas");
+      c.width = vp.width; c.height = vp.height; await pg.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
+      lines = lines.concat(await ocr(c, say));
+    }
+    return { lines, title };
+  }
+
+  const MONTHS = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
+  const iso = (y, m, d) => { y = Number(y); if (y < 100) y += 2000; m = Number(m); d = Number(d); if (!(m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null; return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0"); };
+  function datesIn(s) {
+    const out = []; let m;
+    const r1 = /\b(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{4}|\d{2})\b/g; while ((m = r1.exec(s))) out.push(iso(m[3], m[2], m[1]));
+    const r2 = /\b(\d{4})-(\d{2})-(\d{2})\b/g; while ((m = r2.exec(s))) out.push(iso(m[1], m[2], m[3]));
+    const r3 = /\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?,?\s+(\d{4})\b/gi; while ((m = r3.exec(s))) out.push(iso(m[3], MONTHS[m[2].toLowerCase()], m[1]));
+    const r4 = /\b(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})\b/gi; while ((m = r4.exec(s))) out.push(iso(m[3], MONTHS[m[1].toLowerCase()], m[2]));
+    return out.filter(Boolean);
+  }
+  const moneyIn = s => { const out = []; let m; const r = /(?:\$|AUD\s*\$?)?\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+\.\d{2})\b/g; while ((m = r.exec(s))) out.push(Number(m[1].replace(/,/g, ""))); return out; };
+  const flatTxt = s => String(s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const WORK_KW = /\b(service|serviced|oil|filters?|greas\w*|lube|brakes?|pads|shoes|drums?|rotors?|tyres?|tires?|wheels?|bearings?|seals?|inspect\w*|check\w*|replace\w*|fit\w*|supply|repair\w*|adjust\w*|coolant|fluid|belts?|hoses?|battery|lights?|globes?|airbags?|air bags?|suspension|clutch|gearbox|diff|diesel|injectors?|turbo|alternator|starter|labour|labor|roadworth\w*|rwc|nhvas|align\w*|rotat\w*|weld\w*|electrical|wiring|aircon|turntable|king ?pin|leaf|spring|bush\w*|dryer|cabin|hella|h7|valve|pump|radiator)\b/i;
+  const STOP_LINE = /sub\s*-?\s*total|^total\b|\btotal\b.*\$|\bgst\b|amount due|balance|payment|bank|bsb|acc(?:ount)?\s*(?:no|:)|thank|terms|abn\b|taxable/i;
+  const PLAN_KW = [
+    [/oil|engine service|filter/i, [/engine\s*service/i, /\boil\b/i, /oil\s*(and|&)\s*filter/i, /\b[ab]\s*-?\s*service\b/i, /\bservice\s*[ab]\b/i, /diesel\s*service/i]],
+    [/greas|lube/i, [/greas/i, /\blube\b/i, /lubric/i]],
+    [/brake/i, [/brake/i]],
+    [/tyre|tire/i, [/tyre|tire/i, /rotat/i]],
+    [/safety|roadworth|annual/i, [/safety\s*inspection/i, /roadworth/i, /\brwc\b/i, /nhvas/i, /annual\s*(inspection|safety)/i, /\bcertificate\b/i]],
+    [/bearing/i, [/bearing/i]],
+    [/air|light|electric/i, [/\bair\s*(system|leak|lines?|bags?|tank)\b/i, /\blights?\b/i, /electric/i, /wiring/i]],
+    [/suspension/i, [/suspension/i, /springs?\b/i, /bush/i]]
+  ];
+  function planHits(ps, text) {
+    return ps.filter(p => {
+      const ent = PLAN_KW.find(([k]) => k.test(p.name));
+      if (ent) return ent[1].some(r => r.test(text));
+      const words = p.name.toLowerCase().split(/[^a-z]+/).filter(w => w.length >= 5 && !/service|check|inspection|annual|every/.test(w));
+      return words.some(w => new RegExp("\\b" + w, "i").test(text));
+    }).map(p => p.id);
+  }
+  function parseDoc(lines, title) {
+    const text = lines.join("\n"), out = {}, flat = flatTxt(text);
+    // vehicle: plate, VIN or fleet number printed on the paperwork
+    const hits = vehicles.filter(v => {
+      const pl = flatTxt(v.plate); if (pl.length >= 4 && flat.includes(pl)) return true;
+      const vin = (String(v.notes || "").toUpperCase().match(/\b[A-HJ-NPR-Z0-9]{17}\b/) || [])[0]; if (vin && flat.includes(vin)) return true;
+      const fn = fleetNo(v); return fn && new RegExp("\\b" + fn.replace("-", "[-\\s]?") + "\\b", "i").test(text);
+    });
+    if (hits.length === 1) out.vehicleId = hits[0].id;
+    // date: earliest sensible date that isn't a due/expiry date
+    const today = todayMel(), oldest = addDays(today, -3 * 365);
+    const ds = [];
+    lines.forEach(l => { if (/due|expir|next\s*service|valid/i.test(l) && !/invoice\s*date|date\s*of\s*service/i.test(l)) return; datesIn(l).forEach(d => { if (d >= oldest && d <= addDays(today, 1)) ds.push(d); }); });
+    if (ds.length) out.date = ds.sort()[0];
+    // invoice number
+    let inv = null;
+    for (let i = 0; i < lines.length && !inv; i++) {
+      const l = lines[i], m = l.match(/\b(?:tax\s+)?inv(?:oice)?\.?\s*(?:no|number|num|#)\.?\s*[:#]?\s*([A-Z]{0,5}[-\/]?\d[\w\-\/]{0,15})/i) || l.match(/\binvoice\s*[:#]\s*([A-Z0-9][\w\-\/]{2,15})/i);
+      if (m) inv = m[1];
+      else if (/^(tax\s+)?invoice(\s*(no|number|#))?\.?:?$/i.test(l.trim()) && lines[i + 1] && /^[A-Z]{0,5}[-\/#]?\d[\w\-\/]{1,15}$/i.test(lines[i + 1].trim())) inv = lines[i + 1].trim();
+    }
+    if (!inv) { const m = text.match(/\b(INV[-#]?\s?\d{2,})\b/i) || String(title).match(/invoice\s*#?\s*([A-Z0-9][\w\-]{2,})/i); if (m) inv = m[1].replace(/\s/g, ""); }
+    if (inv) out.invoice = inv.toUpperCase();
+    // total cost
+    const LABELS = [/total\s*\(?\s*(inc|incl|including)\.?\s*gst/i, /(amount|balance|total)\s*due/i, /invoice\s*total|grand\s*total|total\s*amount/i, /^(?!.*sub\s*-?\s*total).*\btotal\b/i];
+    for (const re of LABELS) {
+      for (let i = 0; i < lines.length && out.cost == null; i++) if (re.test(lines[i])) { const a = moneyIn(lines[i]); const b = a.length ? a : moneyIn(lines[i + 1] || ""); if (b.length) out.cost = b[b.length - 1]; }
+      if (out.cost != null) break;
+    }
+    if (out.cost == null) { const all = moneyIn(text); if (all.length) out.cost = Math.max(...all); }
+    // odometer
+    const om = text.match(/\b(?:odo(?:meter)?|odo\.?\s*reading|hubo(?:meter)?|speedo|mileage|km'?s?\s*(?:reading|in|out)?|kilometres?)\s*[:\-=]?\s*(\d{1,3}(?:[ ,.]\d{3})+|\d{4,7})\b/i) || text.match(/\b(\d{1,3}(?:,\d{3})+|\d{4,7})\s*(?:km|kms|kilometres?)\b/i);
+    if (om) { const k = Number(om[1].replace(/[ ,.]/g, "")); if (k >= 100 && k <= 5000000) out.km = k; }
+    // workshop: PDF title, else the first business-looking line that isn't SB Truckin
+    const skip = /sb\s*truckin|^(tax\s*)?invoice|^page\b|\babn\b|\bph(one)?\b|tel|e-?mail|@|www\.|bill\s*to|^date|^\d|quote|statement/i;
+    let shop = String(title || "").split(/\s+[-–|]\s+/)[0];
+    if (!shop || /invoice|untitled|microsoft|document/i.test(shop) || shop.length < 3) {
+      shop = (lines.slice(0, 15).find(l => !skip.test(l) && /pty|ltd|mechanic|motors|truck|diesel|service|repair|auto|tyre|garage|fleet|engineering/i.test(l)) || lines.slice(0, 6).find(l => !skip.test(l) && /[a-z]{3}/i.test(l)) || "");
+    }
+    shop = shop.replace(/\s{2,}.*/, "").trim();
+    if (shop) out.workshop = shop.replace(/\b[a-z]/g, c => c.toUpperCase()).slice(0, 60);
+    // work done: the description lines, without prices, quantities or the plate
+    const plates = vehicles.map(v => flatTxt(v.plate)).filter(Boolean);
+    let start = lines.findIndex(l => /^(description|item\s*description|work\s*(performed|done|carried out)|job\s*details|details|particulars|services?|labour)\b/i.test(l.trim()));
+    const pick = start >= 0 ? lines.slice(start + 1) : lines;
+    const groups = [];
+    for (const l of pick) {
+      if (start >= 0 && STOP_LINE.test(l)) break;
+      if (STOP_LINE.test(l)) continue;
+      const amts = moneyIn(l);
+      let t = l.replace(/(\s+(?:(?:AUD\s*)?\$?\s?\d[\d,]*\.\d{2}|\d{1,3}(?:\.\d+)?\s*(?:ea|hrs?|x)?))+\s*$/i, "").replace(/^\s*(\d+\s*x\s+|\d+\s{2,})/i, "").replace(/\s{2,}/g, " ").trim();
+      if (/^(rate|qty|amount|price|unit|total|description)\b/i.test(t)) continue;
+      const isPlate = plates.includes(flatTxt(t));
+      if (!isPlate && (!t || !/[a-z]{2}/i.test(t))) { if (!t && amts.length && groups.length) {} continue; }
+      if (start < 0 && !isPlate && !WORK_KW.test(t)) continue;
+      if (amts.length) groups.push({ parts: isPlate ? [] : [t], amt: amts[amts.length - 1] });
+      else if (!isPlate) { if (groups.length && start >= 0) groups[groups.length - 1].parts.push(t); else groups.push({ parts: [t], amt: null }); }
+      if (groups.length >= 14) break;
+    }
+    const fmtAmt = n => "$" + n.toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    const work = groups.filter(g => g.parts.length).map(g => g.parts.join(", ") + (g.amt != null ? " – " + fmtAmt(g.amt) : ""));
+    if (work.length) out.work = work.join("\n").slice(0, 900);
+    out.items = groups.filter(g => g.parts.length).map(g => ({ d: g.parts.join(", "), amt: g.amt }));
+    // mechanic contact details (skip SB Truckin's own)
+    const own = /sbtruckin|0450\s*045\s*066/i;
+    const am = text.match(/\bA\.?B\.?N\.?\s*[:#]?\s*((?:\d\s?){11})(?!\d)/i);
+    if (am) { const d = am[1].replace(/\s/g, ""); out.shopAbn = d.slice(0, 2) + " " + d.slice(2, 5) + " " + d.slice(5, 8) + " " + d.slice(8); }
+    const em = (text.match(/[\w.+-]+@[\w-]+(\.[\w-]+)+/g) || []).find(e => !own.test(e)); if (em) out.shopEmail = em.toLowerCase();
+    for (const l of lines) {
+      if (/bsb|acc(ount)?\b|abn|a\.b\.n/i.test(l) || own.test(l)) continue;
+      const pm = l.match(/(?:\+?61[\s-]?|\(?0)[2-478]\)?(?:[\s-]?\d){8}(?!\d)|\b1[38]00(?:[\s-]?\d){6}(?!\d)|\b13(?:[\s-]?\d){4}(?!\d)/);
+      if (pm && !own.test(pm[0])) { out.shopPhone = pm[0].trim(); break; }
+    }
+    out.text = text;
+    return out;
+  }
+
   function openLog(vid, preChecked, recId) {
     const rec = recId ? records.find(r => r.id === recId) : null;
     if (!vid) vid = rec ? rec.vehicleId : (vehicles[0] && vehicles[0].id);
@@ -378,13 +542,60 @@
     }
     vs.onchange = () => { const mm = meta[vs.value]; kmI.placeholder = mm && isNum(mm.odo) ? "Last: " + Math.round(mm.odo) : "e.g. 812450"; fillChecks(); };
     fillChecks();
-    const work = el("textarea"); work.maxLength = 500; work.value = rec ? rec.work || "" : ""; work.placeholder = "e.g. Oil & filters, fuel filters, greased, adjusted brakes";
+    const work = el("textarea"); work.maxLength = 900; work.rows = 6; work.value = rec ? rec.work || "" : ""; work.placeholder = "e.g. Engine service – $1,320.00\nAir filter outer – $141.00";
     const shop = inp("text", rec ? rec.workshop : "", { maxLength: 60, placeholder: "Workshop or mechanic" });
+    const dlId = "svShops"; let dlist = $(dlId); if (!dlist) { dlist = el("datalist"); dlist.id = dlId; document.body.append(dlist); }
+    dlist.textContent = ""; [...new Set(records.map(r => r.workshop).filter(Boolean))].sort().forEach(w => { const o = el("option"); o.value = w; dlist.append(o); });
+    shop.setAttribute("list", dlId);
+    const abn = inp("text", rec ? rec.shopAbn : "", { maxLength: 20, placeholder: "11 digits", inputMode: "numeric" });
+    const phone = inp("tel", rec ? rec.shopPhone : "", { maxLength: 20, placeholder: "04xx xxx xxx" });
+    const email = inp("email", rec ? rec.shopEmail : "", { maxLength: 80, placeholder: "mechanic@example.com" });
+    shop.addEventListener("change", () => { // fill a known workshop's details from earlier jobs
+      const prev = records.filter(r => r.workshop && r.workshop.toLowerCase() === shop.value.trim().toLowerCase()).sort((a, b) => (b.date || "").localeCompare(a.date || ""))[0];
+      if (!prev) return;
+      if (!abn.value && prev.shopAbn) abn.value = prev.shopAbn; if (!phone.value && prev.shopPhone) phone.value = prev.shopPhone; if (!email.value && prev.shopEmail) email.value = prev.shopEmail;
+    });
     const inv = inp("text", rec ? rec.invoice : "", { maxLength: 40, placeholder: "INV-1234" });
     const cost = inp("number", rec ? rec.cost : "", { min: 0, step: "0.01", inputMode: "decimal", placeholder: "0.00" });
     const notes = el("textarea"); notes.maxLength = 500; notes.value = rec ? rec.notes || "" : ""; notes.placeholder = "Parts, defects found, next steps";
-    sForm.append(field("Vehicle", vs, "full"), field("Date done", date), field("Odometer", kmI, "", "km"), checks,
-      field("Work done", work, "full"), field("Workshop", shop), field("Invoice no.", inv), field("Cost (inc GST)", cost, "", "$"), field("Notes", notes, "full"));
+    // invoice reader
+    const scan = el("div", "scan"), fi = inp("file"); fi.accept = "application/pdf,image/*"; fi.hidden = true;
+    const sb = btn("Read invoice or job card", "primary sm"), sm = el("span", "msg", "PDF or photo — fills in the details for you to check.");
+    const raw = el("details", "raw"); raw.hidden = true; const rawS = el("summary", null, "Show text read from the file"), rawP = el("pre"); raw.append(rawS, rawP);
+    scan.append(sb, sm, fi);
+    let srcFile = rec ? rec.sourceFile || "" : "";
+    const say = t => { sm.textContent = t; sm.className = "msg"; };
+    const setF = (input, v, label, done) => { if (v == null || v === "") return; input.value = v; input.classList.add("auto"); done.push(label); };
+    async function readInvoice(file) {
+      if (!file) return;
+      sb.disabled = true; sForm.querySelectorAll(".auto").forEach(x => x.classList.remove("auto"));
+      try {
+        const { lines, title } = await readFile(file, say);
+        const r = parseDoc(lines, title), done = [];
+        if (r.vehicleId && !rec) { if (vs.value !== r.vehicleId) { vs.value = r.vehicleId; vs.onchange(); } vs.classList.add("auto"); done.push("vehicle " + (vById(r.vehicleId) || {}).plate); }
+        setF(date, r.date, "date", done); setF(kmI, r.km, "odometer", done); setF(work, r.work, "work done & prices", done);
+        setF(shop, r.workshop, "workshop", done); setF(abn, r.shopAbn, "ABN", done); setF(phone, r.shopPhone, "phone", done); setF(email, r.shopEmail, "email", done);
+        setF(inv, r.invoice, "invoice no.", done); setF(cost, r.cost != null ? r.cost.toFixed(2) : null, "total", done);
+        const hit = planHits(plansOf(vs.value), r.text); let n = 0;
+        checks.querySelectorAll("input[type=checkbox]").forEach(c => { if (hit.includes(c.value) && !c.checked) { c.checked = true; n++; } });
+        if (n) done.push(n + " service item" + (n > 1 ? "s" : "") + " ticked");
+        srcFile = file.name; rawP.textContent = r.text; raw.hidden = false;
+        const miss = [!r.vehicleId && !rec ? "vehicle" : "", !r.km ? "odometer" : ""].filter(Boolean);
+        sm.textContent = done.length ? "Filled: " + done.join(", ") + "." + (miss.length ? " Please add: " + miss.join(", ") + "." : "") + " Check the highlighted fields, then Save." : "Couldn't find details in this file. Fill them in below.";
+        sm.className = done.length ? "msg ok" : "msg err";
+      } catch (e) { sm.textContent = (e && e.message) || "Couldn't read that file."; sm.className = "msg err"; }
+      sb.disabled = false; fi.value = "";
+    }
+    sb.onclick = () => fi.click();
+    fi.onchange = () => readInvoice(fi.files[0]);
+    scan.addEventListener("dragover", e => { e.preventDefault(); scan.classList.add("over"); });
+    scan.addEventListener("dragleave", () => scan.classList.remove("over"));
+    scan.addEventListener("drop", e => { e.preventDefault(); scan.classList.remove("over"); readInvoice(e.dataTransfer.files[0]); });
+    openLog.pick = () => fi.click();
+    const mech = el("div", "dsec"); mech.append(el("h3", null, "Mechanic / workshop"));
+    sForm.append(scan, raw, field("Vehicle", vs, "full"), field("Date done", date), field("Odometer", kmI, "", "km"), checks,
+      field("Work done & prices", work, "full"), field("Invoice no.", inv), field("Total cost (inc GST)", cost, "", "$"),
+      mech, field("Workshop / mechanic", shop, "full"), field("ABN", abn), field("Phone", phone), field("Email", email, "full"), field("Notes", notes, "full"));
     const msg = msgEl(), save = btn(rec ? "Save changes" : "Save service", "primary");
     sFoot.append(save, btn("Cancel", "", closeSheet), msg);
     if (rec) {
@@ -400,7 +611,7 @@
       if (kmI.value && Number(kmI.value) < 0) { msg.textContent = "Odometer can't be negative."; msg.className = "msg err"; return; }
       save.disabled = true; msg.textContent = "Saving…"; msg.className = "msg";
       const vid2 = vs.value, kmv = isNum(kmI.value) ? Math.round(Number(kmI.value)) : null;
-      const body = { vehicleId: vid2, date: date.value, km: kmv, planIds: ids, planNames: ps.map(p => p.name), work: work.value.trim(), workshop: shop.value.trim(), invoice: inv.value.trim(), cost: isNum(cost.value) ? Math.round(Number(cost.value) * 100) / 100 : null, notes: notes.value.trim() };
+      const body = { vehicleId: vid2, date: date.value, km: kmv, planIds: ids, planNames: ps.map(p => p.name), work: work.value.trim(), workshop: shop.value.trim(), shopAbn: abn.value.trim(), shopPhone: phone.value.trim(), shopEmail: email.value.trim(), invoice: inv.value.trim(), cost: isNum(cost.value) ? Math.round(Number(cost.value) * 100) / 100 : null, notes: notes.value.trim(), sourceFile: srcFile };
       const ok = await put("svc_records", rec ? rec.id : null, body, !!rec);
       if (!ok) { save.disabled = false; msg.textContent = ""; return; }
       for (const p of ps) {
@@ -536,7 +747,7 @@
         const w = el("td"); w.append(el("div", null, r.work || (r.planNames || []).join(", ") || "Service"));
         if (r.work && (r.planNames || []).length) w.append(el("div", "muted", r.planNames.join(", ")));
         if (r.invoice) w.append(el("div", "muted", "Inv " + r.invoice));
-        tr.append(el("td", "num", fmt(r.date)), w, el("td", "r num hide-s", isNum(r.km) ? Math.round(r.km).toLocaleString("en-AU") : "—"), el("td", "hide-s", r.workshop || "—"), el("td", "r num", isNum(r.cost) ? money(r.cost) : "—"));
+        tr.append(el("td", "num", fmt(r.date)), w, el("td", "r num hide-s", isNum(r.km) ? Math.round(r.km).toLocaleString("en-AU") : "—"), el("td", "hide-s", shopLines(r) || "—"), el("td", "r num", isNum(r.cost) ? money(r.cost) : "—"));
         t.append(tr);
       }
       s2.append(t);
@@ -574,7 +785,7 @@
     const [a, b] = period(per);
     return records.filter(r => (!vid || r.vehicleId === vid) && r.date >= a && r.date <= b)
       .sort((x, y) => (x.date || "").localeCompare(y.date || ""))
-      .map(r => { const v = vById(r.vehicleId); return { r, cells: [fmt(r.date), v ? v.plate : "—", isNum(r.km) ? Math.round(r.km).toLocaleString("en-AU") : "", [r.work, (r.planNames || []).length ? "Items: " + r.planNames.join(", ") : "", r.notes ? "Notes: " + r.notes : ""].filter(Boolean).join("\n"), r.workshop || "", r.invoice || "", isNum(r.cost) ? money(r.cost) : ""] }; });
+      .map(r => { const v = vById(r.vehicleId); return { r, cells: [fmt(r.date), v ? v.plate : "—", isNum(r.km) ? Math.round(r.km).toLocaleString("en-AU") : "", [r.work, (r.planNames || []).length ? "Items: " + r.planNames.join(", ") : "", r.notes ? "Notes: " + r.notes : ""].filter(Boolean).join("\n"), shopLines(r), r.invoice || "", isNum(r.cost) ? money(r.cost) : ""] }; });
   }
 
   let libP = null;
@@ -677,7 +888,7 @@
   async function makeCsv(rep, vid, per) {
     let head, rows;
     if (rep === "schedule") { head = ["Fleet no", "Plate", "Vehicle", "Service item", "Every km", "Every days", "Last done", "Last km", "Next due date", "Next due km", "Status"]; rows = scheduleRows(vid).map(x => [fleetNo(x.v), x.v.plate, vName(x.v), x.p.name, x.p.everyKm || "", x.p.everyDays || "", x.p.lastDate || "", isNum(x.p.lastKm) ? x.p.lastKm : "", x.r.nextDate || "", x.r.nextKm != null ? x.r.nextKm : "", stateTag(x.r)[1]]); }
-    else { head = ["Date", "Plate", "Vehicle", "Odometer", "Service items", "Work done", "Workshop", "Invoice", "Cost", "Notes"]; rows = historyRows(vid, per).map(x => { const v = vById(x.r.vehicleId); return [x.r.date, v ? v.plate : "", vName(v), isNum(x.r.km) ? x.r.km : "", (x.r.planNames || []).join(", "), x.r.work || "", x.r.workshop || "", x.r.invoice || "", isNum(x.r.cost) ? Number(x.r.cost).toFixed(2) : "", x.r.notes || ""]; }); }
+    else { head = ["Date", "Plate", "Vehicle", "Odometer", "Service items", "Work done", "Workshop", "Workshop ABN", "Workshop phone", "Workshop email", "Invoice", "Cost", "Notes"]; rows = historyRows(vid, per).map(x => { const v = vById(x.r.vehicleId); return [x.r.date, v ? v.plate : "", vName(v), isNum(x.r.km) ? x.r.km : "", (x.r.planNames || []).join(", "), x.r.work || "", x.r.workshop || "", x.r.shopAbn || "", x.r.shopPhone || "", x.r.shopEmail || "", x.r.invoice || "", isNum(x.r.cost) ? Number(x.r.cost).toFixed(2) : "", x.r.notes || ""]; }); }
     const text = "﻿" + [head, ...rows].map(r => r.map(csvCell).join(",")).join("\r\n");
     const ok = await save(`SBT ${rep === "schedule" ? "service schedule" : "service history"} ${todayMel()}.csv`, text);
     if (ok) $("pMsg").textContent = "Saved. Opens in Excel.";
@@ -689,6 +900,7 @@
   $("sFilter").addEventListener("click", e => { const b = e.target.closest("button[data-f]"); if (!b) return; filter = b.dataset.f; for (const x of $("sFilter").querySelectorAll("button")) x.setAttribute("aria-pressed", String(x === b)); render(); });
   $("sQ").addEventListener("input", e => { q = e.target.value; render(); });
   $("sLogAny").onclick = () => openLog(null);
+  $("sScan").onclick = () => { openLog(null); if (openLog.pick) openLog.pick(); };
 
   // ---------- data (Firebase, same sign-in as Rego Watch) ----------
   applyHash(); syncPrint();
