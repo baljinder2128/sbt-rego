@@ -14,7 +14,7 @@
 <style>:root{padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}</style>
 <title>SB Truckin Rego Watch</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="service.css">
+<link rel="stylesheet" href="service.css?v=5">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Overpass:wght@600;700;800;900&family=Source+Sans+3:wght@400;600;700&family=Overpass+Mono:wght@500;600&display=swap">
 <style>
 /* SB Truckin brand: sign blue #2E75B6 bar with red logo stripe, red primary actions. Layout: app bar → KPI strip → two-column (fleet register | upcoming + reminders), stacks on phones; add/edit opens in a side sheet. */
@@ -856,6 +856,6 @@ if("serviceWorker" in navigator){ navigator.serviceWorker.register("sw.js").catc
   setInterval(render, 10*60*1000);
 })();
 </script>
-<script src="service.js"></script>
+<script src="service.js?v=5"></script>
 </body>
 </html>

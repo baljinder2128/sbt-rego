@@ -244,7 +244,7 @@
     if (!recent.length) { const li = el("li"); li.append(el("p", "muted", loaded.r ? "No services logged yet. Use + Log a service after each job." : "Loading…")); rl.append(li); }
     for (const r of recent) {
       const v = vById(r.vehicleId), li = el("li"), top = el("div");
-      top.append(el("strong", null, v ? v.plate : "—"), " " + (r.work || (r.planNames || []).join(", ") || "Service"));
+      top.className = "wk"; top.append(el("strong", null, v ? v.plate : "—"), " " + (r.work || (r.planNames || []).join(", ") || "Service"));
       li.append(top, el("span", "num", r.cost ? money(r.cost) : ""), el("span", "m", [fmt(r.date), isNum(r.km) ? km(r.km) : "", r.workshop].filter(Boolean).join(" · ")));
       li.style.cursor = "pointer"; li.onclick = () => openRecord(r.id); rl.append(li);
     }
@@ -276,11 +276,17 @@
     o.append(el("i", null, v.type === "trailer" ? "Hubo" : "Odo"), document.createTextNode(m && isNum(m.odo) ? km(m.odo) : "Add km"));
     if (m && m.odoDate) o.append(el("i", null, fmt(m.odoDate, { day: "numeric", month: "short" })));
     o.onclick = () => openOdo(v.id); who.append(o);
+    const rs = recsOf(v.id);
+    if (rs.length) {
+      const r = rs[0], ls = el("button", "last"); ls.type = "button"; ls.title = "See service history";
+      ls.append(el("b", null, "Last service " + fmt(r.date)), el("span", null, [isNum(r.km) ? km(r.km) : "", r.workshop, isNum(r.cost) ? money(r.cost) : "", rs.length > 1 ? rs.length + " jobs logged" : ""].filter(Boolean).join(" · ")));
+      ls.onclick = () => openVehicle(v.id); who.append(ls);
+    }
     const acts = el("div", "svacts");
     acts.append(btn("Log service", "sm primary", () => openLog(v.id)), btn("History", "sm", () => openVehicle(v.id)));
     row.append(plate, who, acts);
     if (!ps.length) {
-      const s = el("div", "setup"); s.append(el("span", null, "No service items yet."), btn("Set up service plan", "sm", () => openTemplate(v.id)));
+      const s = el("div", "setup"); s.append(el("span", null, recsOf(v.id).length ? "Set up service items to get due dates and email reminders — your logged jobs fill in the last-done dates." : "No service items yet."), btn("Set up service plan", "sm", () => openTemplate(v.id)));
       row.append(s); return row;
     }
     const items = el("div", "items");
@@ -519,6 +525,51 @@
     return out;
   }
 
+  // ---------- duplicate jobs: merged automatically ----------
+  const invKey = x => String(x || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  function sameJob(a, b) {
+    const ia = invKey(a.invoice), ib = invKey(b.invoice);
+    if (ia && ib) return ia === ib;                      // two invoice numbers: same only if they match
+    const cost = isNum(a.cost) && isNum(b.cost) && Number(a.cost) > 0 && Math.abs(a.cost - b.cost) < 0.01;
+    return cost && a.date && b.date && Math.abs(daysBetween(a.date, b.date)) <= 5;
+  }
+  const jobScore = r => (r.invoice ? 4 : 0) + (r.sourceFile ? 3 : 0) + (r.shopAbn ? 1 : 0) + (r.shopPhone ? 1 : 0) + (r.shopEmail ? 1 : 0) + (r.workshop ? 1 : 0) + (isNum(r.km) ? 1 : 0);
+  function mergeJobs(a, b) { // keep the record with the most detail (normally the invoice), fill its gaps from the other
+    const [p, q] = jobScore(b) > jobScore(a) ? [b, a] : [a, b], m = { ...p };
+    for (const k of ["workshop", "shopAbn", "shopPhone", "shopEmail", "invoice", "cost", "sourceFile"]) if ((m[k] == null || m[k] === "") && q[k] != null && q[k] !== "") m[k] = q[k];
+    if (isNum(q.km) && (!isNum(m.km) || q.km > m.km)) m.km = q.km;
+    m.planIds = [...new Set([...(p.planIds || []), ...(q.planIds || [])])];
+    m.planNames = [...new Set([...(p.planNames || []), ...(q.planNames || [])])];
+    const have = ((m.work || "") + " " + (m.notes || "")).toLowerCase();
+    const extra = [q.work, q.notes].filter(t => t && !have.includes(t.toLowerCase()));
+    if (!m.work) m.work = extra.shift() || "";
+    if (extra.length) m.notes = [m.notes, "Also noted: " + extra.join(" / ")].filter(Boolean).join("\n");
+    m.id = a.id; m.createdAt = a.createdAt || p.createdAt; // keep the original record
+    m.mergedFrom = [...new Set([...(a.mergedFrom || []), ...(b.mergedFrom || []), b.id])];
+    return m;
+  }
+  function dedupe(list) {
+    let arr = list.slice(), n = 0, again = true;
+    while (again) {
+      again = false;
+      for (let i = 0; i < arr.length && !again; i++) for (let j = i + 1; j < arr.length && !again; j++)
+        if (sameJob(arr[i], arr[j])) { arr[i] = mergeJobs(arr[i], arr[j]); arr.splice(j, 1); n++; again = true; }
+    }
+    return { arr, n };
+  }
+  let cleaning = false;
+  async function cleanDuplicates() {
+    if (cleaning || !db) return; cleaning = true; let total = 0;
+    try {
+      for (const v of vehicles) {
+        const d = vdoc[v.id]; if (!d || (d.svcRecords || []).length < 2) continue;
+        const { n } = dedupe(d.svcRecords); if (!n) continue;
+        if (await mutate(v.id, x => { x.svcRecords = dedupe(x.svcRecords).arr; })) total += n;
+      }
+      if (total) toast("Merged " + total + " duplicate job" + (total > 1 ? "s" : "") + " — nothing lost");
+    } finally { cleaning = false; }
+  }
+
   function openLog(vid, preChecked, recId) {
     const rec = recId ? records.find(r => r.id === recId) : null;
     if (!vid) vid = rec ? rec.vehicleId : (vehicles[0] && vehicles[0].id);
@@ -612,7 +663,12 @@
       save.disabled = true; msg.textContent = "Saving…"; msg.className = "msg";
       const vid2 = vs.value, kmv = isNum(kmI.value) ? Math.round(Number(kmI.value)) : null;
       const body = { vehicleId: vid2, date: date.value, km: kmv, planIds: ids, planNames: ps.map(p => p.name), work: work.value.trim(), workshop: shop.value.trim(), shopAbn: abn.value.trim(), shopPhone: phone.value.trim(), shopEmail: email.value.trim(), invoice: inv.value.trim(), cost: isNum(cost.value) ? Math.round(Number(cost.value) * 100) / 100 : null, notes: notes.value.trim(), sourceFile: srcFile };
-      const ok = await put("svc_records", rec ? rec.id : null, body, !!rec);
+      let saveId = rec ? rec.id : null, merged = null;
+      if (!rec) { // same job already logged (e.g. typed in by hand, then read from the invoice)? merge instead of duplicating
+        const prev = records.find(r => r.vehicleId === vid2 && sameJob(r, body));
+        if (prev) { merged = prev; const pr = { ...prev }; delete pr.vehicleId; const m = mergeJobs(pr, { ...body, id: "new" }); Object.assign(body, m); delete body.id; delete body.mergedFrom; body.vehicleId = vid2; saveId = prev.id; }
+      }
+      const ok = await put("svc_records", saveId, body, !!saveId);
       if (!ok) { save.disabled = false; msg.textContent = ""; return; }
       for (const p of ps) {
         if (p.lastDate && p.lastDate > date.value) continue; // older job back-entered: don't move the item backwards
@@ -621,7 +677,7 @@
         await put("svc_plans", p.id, upd, true);
       }
       if (kmv != null) await bumpOdo(vid2, kmv, date.value);
-      closeSheet(); toast(rec ? "Service record updated" : "Service logged for " + (vById(vid2) || {}).plate);
+      closeSheet(); toast(rec ? "Service record updated" : merged ? "Added to the job already logged on " + fmt(merged.date) + " — no duplicate" : "Service logged for " + (vById(vid2) || {}).plate);
     };
   }
   const openRecord = id => openLog(null, null, id);
@@ -690,14 +746,18 @@
     openSheet("Service plan · " + v.plate); sheetMode = "tpl";
     sForm.append(el("p", "hint", "Suggested starting items for a " + (TYPES[v.type] || "vehicle").toLowerCase() + ". Untick what you don't need and adjust intervals to the manufacturer's schedule. Add when each was last done if you know it — you can fill it in later too."));
     const rows = [];
+    const hist = recsOf(vid); let pre = 0;
     tpl.forEach(t => {
       const r = el("div", "tpl"), c = inp("checkbox"); c.checked = true; c.setAttribute("aria-label", t.name);
       const nm = el("div", "nm", t.name), iv = el("span", "muted", every(t));
       const ld = inp("date", "", { max: addDays(todayMel(), 1) }), lk = inp("number", "", { min: 0, step: 1, inputMode: "numeric", placeholder: "km" });
+      const hr = hist.find(r => planHits([{ id: "x", name: t.name }], [r.work, (r.planNames || []).join(" "), r.notes].join(" ")).length);
+      if (hr) { ld.value = hr.date; if (isNum(hr.km)) lk.value = hr.km; ld.classList.add("auto"); if (isNum(hr.km)) lk.classList.add("auto"); pre++; }
       const sub = el("div", "sub");
       sub.append(field("Last done", ld)); if (t.everyKm) sub.append(field("At km", lk));
       r.append(c, nm, iv, el("span"), sub); sForm.append(r); rows.push({ t, c, ld, lk });
     });
+    if (pre) sForm.append(el("p", "hint", "Highlighted dates come from this vehicle's logged services — check them."));
     const msg = msgEl(), save = btn("Add these items", "primary");
     sFoot.append(save, btn("Cancel", "", closeSheet), msg);
     save.onclick = async () => {
@@ -915,6 +975,7 @@
         vehicles = snap.docs.map(d => ({ id: d.id, ...d.data() }));
         for (const v of vehicles) vdoc[v.id] = { svcPlans: v.svcPlans || [], svcRecords: v.svcRecords || [], odo: isNum(v.odo) ? Number(v.odo) : null, odoDate: v.odoDate || null, odoLog: v.odoLog || [] };
         derive(); loaded.v = loaded.p = loaded.r = loaded.m = true; fillPrintVeh(); render();
+        setTimeout(cleanDuplicates, 1500);
       }, () => toast("Couldn't load service data. Refresh to try again."));
     });
   } catch (e) { db = false; loaded.v = loaded.p = loaded.r = loaded.m = true; render(); }

@@ -79,3 +79,9 @@
 .raw pre{white-space:pre-wrap;max-height:220px;overflow:auto;background:var(--surface-2);border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px}
 .htab td.hide-s{white-space:pre-line}
 textarea{white-space:pre-wrap}
+.last{display:flex;flex-direction:column;align-items:flex-start;gap:2px;margin-top:8px;padding:7px 10px;border:1px solid var(--line);border-left:3px solid var(--ok);border-radius:8px;background:var(--surface-2);color:inherit;font:inherit;text-align:left;cursor:pointer;max-width:100%}
+.last:hover{border-color:var(--accent)}
+.last b{font-size:13px}
+.last span{font-size:12px;color:var(--muted);overflow-wrap:anywhere}
+.rec .wk{white-space:pre-line}
+.rec .wk{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
